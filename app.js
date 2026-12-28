@@ -1,6 +1,6 @@
 // ---------- storage: everything stays in this phone's browser database ----------
 const MEALS = ['Breakfast','Lunch','Dinner','Snacks'];
-const BLANK = { profile:null, draft:{step:0, units:'metric', activity:1, goal:'maintain', split:'balanced', status:'none'}, overrides:{}, theme:'dark', foods:[], diary:{} };
+const BLANK = { profile:null, draft:{step:0, units:'metric', activity:1, goal:'maintain', split:'balanced', status:'none'}, overrides:{}, theme:'dark', meals:[], foods:[], diary:{} };
 let S = structuredClone(BLANK), db = null, DB = [];      // DB: the bundled food database
 const SOURCES = { c:'Canadian Nutrient File', u:'USDA' };
 const MORE = [['sugars','Sugars','g'],['satfat','Saturated fat','g'],['transfat','Trans fat','g'],['monofat','Monounsaturated fat','g'],['polyfat','Polyunsaturated fat','g'],['omega3','Omega-3','g'],['omega6','Omega-6 (linoleic)','g'],['cholesterol','Cholesterol','mg'],['caffeine','Caffeine','mg'],['alcohol','Alcohol','g'],['water','Water in food','g'],
@@ -22,11 +22,11 @@ async function load() {
     db = await openDB();
     const saved = await new Promise((ok, no) => { const r = db.transaction('kv').objectStore('kv').get('state'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
     if (saved) S = { ...S, ...saved };
-    S.foods.forEach(index);
     navigator.storage?.persist?.();
   } catch { db = null; }
+  S.foods.forEach(index);
 }
-const save = () => { try { db?.transaction('kv','readwrite').objectStore('kv').put(S, 'state'); } catch { db = null; } };
+const save = () => { if (!db) return; try { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(S, 'state'); t.commit?.(); } catch { db = null; } };
 
 // ---------- helpers ----------
 const $ = q => document.querySelector(q);
@@ -45,6 +45,7 @@ const times = (f, e) => f.per === 100 ? e.servings*(e.g ?? 1)/100 : e.servings;
 const unitsOf = f => f.per === 100 ? [...f.m, ['grams', 1]] : [[f.serving, null]];
 const portion = (f, e) => e.g === 1 ? `${fmt(e.servings)} g` : `${fmt(e.servings)} × ${e.unit || f.serving}`;
 let filter = 'all', scanned = '';
+let building = null, itemAt = -1, onEditor = false;         // the saved meal being made or edited
 const mealNow = () => { const h = new Date().getHours(); return h < 11 ? 'Breakfast' : h < 16 ? 'Lunch' : h < 21 ? 'Dinner' : 'Snacks'; };
 
 function goals() {
@@ -133,15 +134,26 @@ function today() {
     <div class="strip">${MEALS.map((m,i) => `<i style="width:${Math.max(0, total('kcal', entries().filter(e => e.meal === m)).sum/Math.max(g.kcal, eaten)*100)}%;background:${shades[i]}"></i>`).join('')}</div>
     <p class="dim">${fmt(eaten)} eaten of ${fmt(g.kcal)}</p>
     <div class="macros">${[['Protein','protein'],['Carbs','carbs'],['Fat','fat']].map(([n,k]) => { const v = total(k).sum; return `<div><div class="num">${fmt(v)} g</div><span class="dim">${n}, of ${fmt(g[k])}</span>${bar(v,g[k])}</div>`; }).join('')}</div></section>
-    <section class="pad">${mealTiles()}
+    <section class="pad">${backupDue() ? '<div class="note row" style="margin:0 0 16px"><span>It has been over a week since your last backup.</span><button class="link" data-act="gobackup" style="flex:none">Back up</button></div>' : ''}${mealTiles()}
     <h2 style="margin-top:30px">Vitamins and minerals</h2>${stems(g)}<p class="dim" style="margin-top:8px">One column each, fibre first. Full means target reached. Tap for details.</p>
     <h2 style="margin-top:30px">Furthest from target</h2>${gaps.length ? `<div class="list">${gaps.map(x => `<div><div class="row"><span>${x.n.name}</span><b>${pct(x.sum,x.t)}%</b></div>${bar(x.sum,x.t)}</div>`).join('')}</div>` : '<p class="dim" style="margin-top:8px">Log a food and your biggest gaps show here.</p>'}</section>`;
 }
+const entryRow = e => { const f = foodOf(e); return `<button class="row" data-edit="${e.id}"><span>${esc(f.name)}<span class="dim" style="display:block">${esc(portion(f, e))}</span></span><b>${fmt((f.n.kcal||0)*times(f, e))}</b></button>`; };
+function entryRows(list) {
+  const done = new Set();
+  return list.map(e => {
+    if (!e.batch) return entryRow(e);
+    if (done.has(e.batch)) return ''; done.add(e.batch);
+    const all = list.filter(x => x.batch === e.batch);
+    return `<details class="group"><summary class="row"><span>${esc(e.from)}<span class="dim" style="display:block">Saved meal, ${all.length} ${all.length === 1 ? 'food' : 'foods'}</span></span><b>${fmt(total('kcal', all).sum)}</b></summary><div class="list">${all.map(entryRow).join('')}<button class="danger" data-unlog="${e.batch}">Remove whole meal</button></div></details>`;
+  }).join('');
+}
+const yesterdays = m => { const d = viewDate(); d.setDate(d.getDate() - 1); return (S.diary[dayKey(d)] || []).filter(e => e.meal === m); };
 function diary() {
   const g = goals(), eaten = total('kcal').sum;
   return `<section class="field">${dayBar()}<div class="row" style="margin-top:10px"><h1>Diary</h1><span class="num" style="font-size:20px">${fmt(eaten)} / ${fmt(g.kcal)}</span></div></section><section class="pad">${MEALS.map(m => {
     const list = entries().filter(e => e.meal === m);
-    return `<div class="meal"><div class="row"><h2>${m}</h2><span>${fmt(total('kcal',list).sum)}</span></div><div class="list">${list.map(e => { const f = foodOf(e); return `<button class="row" data-edit="${e.id}"><span>${esc(f.name)}<span class="dim" style="display:block">${esc(portion(f, e))}</span></span><b>${fmt((f.n.kcal||0)*times(f, e))}</b></button>`; }).join('')}<button class="link" data-meal="${m}">Add food</button></div></div>`; }).join('')}</section>`;
+    return `<div class="meal"><div class="row"><h2>${m}</h2><span>${fmt(total('kcal',list).sum)}</span></div><div class="list">${entryRows(list)}<div class="row"><button class="link" data-meal="${m}">Add food</button>${list.length ? `<button class="link" data-save="${m}">Save as a meal</button>` : yesterdays(m).length ? `<button class="link" data-copy="${m}">Copy yesterday</button>` : ''}</div></div></div>`; }).join('')}</section>`;
 }
 function nutrientRows(g, val, one) {
   return ['Macros','Vitamins','Minerals'].map(group => `<h2 style="margin-top:28px">${group === 'Macros' ? 'Fibre' : group}</h2><div class="list">${NUTRIENTS.filter(n => n.group === group).map(n => { const t = g.micro[n.key], v = val(n.key), hi = t.limit && v.sum > t.limit;
@@ -154,8 +166,9 @@ function more() {
   return `<section class="field"><h1>More</h1></section><section class="pad"><h2>Your details</h2><p class="dim" style="margin:6px 0">Update your age, weight, activity or goal and the targets recalculate.</p><button class="link" data-act="redo">Edit details</button>
     <h2 style="margin-top:26px">Appearance</h2><div class="seg" style="margin-top:10px">${[['dark','Dark'],['light','Light'],['auto','Match phone']].map(([v,t]) => `<button data-look="${v}" aria-pressed="${S.theme === v}">${t}</button>`).join('')}</div>
     <h2 style="margin-top:26px">Targets</h2><p class="dim" style="margin:6px 0">Calculated from Health Canada's reference intakes. Clear a box to go back to the calculated number.</p><div class="list">${row('kcal','Calories',g.kcal,'kcal')}${row('protein','Protein',g.protein,'g')}${row('carbs','Carbs',g.carbs,'g')}${row('fat','Fat',g.fat,'g')}${NUTRIENTS.map(n => row(n.key,n.name,g.micro[n.key].target,n.unit)).join('')}</div>
+    <h2 id="backup" style="margin-top:28px">Backup</h2><p class="dim" style="margin-top:6px">${S.backedUp ? `Last backup: ${new Date(S.backedUp).toLocaleDateString('en-CA', {month:'long', day:'numeric', year:'numeric'})}.` : 'No backup yet.'} The file holds your diary, foods, meals, details and targets.</p><button class="go" data-act="backup" style="margin-top:14px">Back up now</button><label class="link filepick">Restore from a backup<input id="b-file" type="file" accept=".json,application/json"></label><p class="dim" id="b-msg" role="status"></p>
     <h2 style="margin-top:28px">Food data</h2><p class="dim" style="margin-top:6px">Canadian Nutrient File, Health Canada, 2026. USDA FoodData Central, SR Legacy. Barcodes: <a class="link" href="https://world.openfoodfacts.org">Open Food Facts</a> contributors, under the Open Database License. Scanned values are entered by volunteers, so check them against the label.</p>
-    <p class="note">${db ? 'Your diary is saved on this device only. Removing the app erases it.' : 'This browser is not letting the app save, so entries disappear when it closes.'}</p></section>`;
+    <p class="note">${db ? 'Your diary is saved on this device only. Removing the app erases it, so keep a recent backup.' : 'This browser is not letting the app save, so entries disappear when it closes.'}</p></section>`;
 }
 const ICON = { today:'<path d="M4 20V11M9 20V5M14 20v-7M19 20V8"/>', diary:'<path d="M5 4h14v16H5zM9 9h6M9 14h6"/>', add:'<path d="M12 5v14M5 12h14"/>', nutrients:'<path d="M5 19C5 10 11 5 20 4c0 9-5 15-13 14M5 21c1-5 4-8 8-10"/>', more:'<path d="M4 7h16M4 12h16M4 17h10"/>' };
 const nav = () => `<nav><div>${['today','diary','add','nutrients','more'].map(t => t === 'add' ? `<button class="add" data-act="add" aria-label="Add food"><svg viewBox="0 0 24 24">${ICON.add}</svg></button>` : `<button data-tab="${t}" ${tab === t ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24">${ICON[t]}</svg>${t[0].toUpperCase()+t.slice(1)}</button>`).join('')}</div></nav>`;
@@ -165,7 +178,13 @@ const draw = () => { if (S.theme === 'auto') delete document.documentElement.dat
 // ---------- sheets ----------
 const sheet = html => { const d = $('#sheet'); d.innerHTML = `<div class="pad">${html}</div>`; if (!d.open) d.showModal(); d.scrollTop = 0; };
 const close = () => $('#sheet').close();
+const mealKcal = m => m.items.reduce((t, i) => { const f = foodOf(i); return t + (f.n.kcal||0)*times(f, i); }, 0)/m.makes;
+function mealList() {
+  const words = query.toLowerCase().trim(), hits = S.meals.filter(m => m.name.toLowerCase().includes(words)).sort((a,b) => (b.last||0) - (a.last||0));
+  return `${hits.map(m => `<div class="row"><button data-open="${m.id}" style="flex:1"><b>${esc(m.name)}</b><span class="dim" style="display:block">${fmt(mealKcal(m))} cal${m.makes > 1 ? ' a serving' : ''}, ${m.items.length} ${m.items.length === 1 ? 'food' : 'foods'}</span></button><button class="quick" data-quick="${m.id}" aria-label="Log ${esc(m.name)}">Log</button></div>`).join('') || `<p class="dim">${S.meals.length ? 'No saved meal has that name.' : 'Group foods under one name, like "Usual breakfast", then log them all in one tap.'}</p>`}<button class="link" data-act="newmeal">New meal or recipe</button>`;
+}
 function results() {
+  if (filter === 'meals') return mealList();
   const saved = new Set(S.foods.map(f => f.id));
   const mine = S.foods.filter(f => filter === 'fav' ? f.fav : filter === 'mine' ? f.per !== 100 : true);
   const hits = query.trim() ? search(filter === 'all' ? [...mine, ...(DB || []).filter(f => !saved.has(f.id))] : mine, query) : mine.sort((a,b) => (b.last||0) - (a.last||0)).slice(0, 30);
@@ -175,11 +194,33 @@ function results() {
   return `<p class="dim">${DB === null ? 'The food database could not load. Check your connection and reopen the app.' : DB.length ? 'Nothing matches. Try fewer words, or create the food.' : 'Loading foods…'}</p>`;
 }
 function addSheet() {
-  query = ''; filter = 'all'; scanned = '';
-  sheet(`<div class="row"><h2>Add to ${meal}</h2><button class="link" data-act="close">Close</button></div><div class="find"><input id="q" type="search" autocomplete="off" autocorrect="off" aria-label="Search foods" placeholder="Search foods"><button class="scan" data-act="scan" aria-label="Scan a barcode"><svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M13.5 9v6M16 9v6"/></svg>Scan</button></div>
-    <div class="seg" style="margin-top:12px">${[['all','All'],['fav','Favourites'],['mine','My foods']].map(([v,t]) => `<button data-filter="${v}" aria-pressed="${filter === v}">${t}</button>`).join('')}</div><div class="list" id="hits">${results()}</div><button class="go" data-act="create">Create a food</button>`);
+  query = ''; filter = 'all'; scanned = ''; onEditor = false; open = null;
+  sheet(`<div class="row"><h2>Add to ${building ? esc(building.name || 'your meal') : meal}</h2><button class="link" data-act="close">Close</button></div><div class="find"><input id="q" type="search" autocomplete="off" autocorrect="off" aria-label="Search foods" placeholder="Search foods"><button class="scan" data-act="scan" aria-label="Scan a barcode"><svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M13.5 9v6M16 9v6"/></svg>Scan</button></div>
+    <div class="seg" style="margin-top:12px">${[['all','All'],['fav','Favourites'],['mine','My foods'], ...(building ? [] : [['meals','Meals']])].map(([v,t]) => `<button data-filter="${v}" aria-pressed="${filter === v}">${t}</button>`).join('')}</div><div class="list" id="hits">${results()}</div><button class="go" data-act="create">Create a food</button>`);
+}
+// Make or edit a saved meal. "Makes" turns it into a recipe: log one serving of the whole pot.
+function editor() {
+  onEditor = true; const b = building, all = b.items.reduce((t, i) => { const f = foodOf(i); return t + (f.n.kcal||0)*times(f, i); }, 0);
+  sheet(`<form id="mealform"><div class="row"><h2>${b.id ? 'Edit meal' : 'New meal'}</h2><button type="button" class="link" data-act="close">Cancel</button></div><label>Name<input id="m-name" required maxlength="60" placeholder="Usual breakfast" value="${esc(b.name)}"></label><label>Makes how many servings?<input id="m-makes" type="number" min="1" max="100" step="any" inputmode="decimal" required value="${b.makes}"></label><p class="dim" style="margin-top:6px">Leave at 1 for a meal you eat whole. For a recipe, enter how many servings the full pot makes.</p>
+    <h2 style="margin-top:24px">Foods</h2><div class="list">${b.items.map((i,n) => { const f = foodOf(i); return `<button type="button" class="row" data-item="${n}"><span>${esc(f.name)}<span class="dim" style="display:block">${esc(portion(f, i))}</span></span><b>${fmt((f.n.kcal||0)*times(f, i))}</b></button>`; }).join('')}<button type="button" class="link" data-act="addfood">Add a food</button></div>
+    <p class="note">${fmt(all)} calories in total</p><p class="over" id="m-bad" role="alert"></p><button class="go">Save meal</button>${b.id ? '<button type="button" class="danger" data-act="dropmeal" style="width:100%;text-align:center;margin-top:6px">Delete this meal</button>' : ''}</form>`);
+}
+const keepFields = () => { if ($('#m-name')) { building.name = $('#m-name').value; building.makes = +$('#m-makes').value || 1; } };
+function mealSheet(m) {
+  onEditor = false;
+  sheet(`<form id="logmeal" data-id="${m.id}"><div class="row"><h2>${esc(m.name)}</h2><button type="button" class="link" data-act="close">Close</button></div><p class="dim">${fmt(mealKcal(m))} calories ${m.makes > 1 ? `a serving, makes ${fmt(m.makes)}` : 'in total'}</p>
+    <div class="two"><label>${m.makes > 1 ? 'Servings eaten' : 'How much of it'}<input id="g-n" type="number" min="0.01" step="any" inputmode="decimal" required value="1"></label><label>Meal<select id="g-m">${MEALS.map(x => `<option ${x === meal ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
+    <div class="seg">${[['0.5','Half'],['1','One'],['2','Double']].map(([v,t]) => `<button type="button" data-amount="${v}">${t}</button>`).join('')}</div><button class="go">Add to diary</button>
+    <h2 style="margin-top:26px">Foods</h2><div class="list">${m.items.map(i => { const f = foodOf(i); return `<div class="row"><span>${esc(f.name)}<span class="dim" style="display:block">${esc(portion(f, i))}</span></span><b>${fmt((f.n.kcal||0)*times(f, i))}</b></div>`; }).join('')}</div><button type="button" class="link" data-act="editmeal">Edit meal</button><p class="dim">Editing changes future logs only. To change one day, edit the foods in your diary.</p></form>`);
+}
+const plain = i => ({ food:i.food, servings:i.servings, unit:i.unit, g:i.g });
+function logMeal(m, amount, slot) {
+  const batch = uid(), day = S.diary[dayKey(viewDate())] ||= [];
+  for (const i of m.items) day.push({ ...plain(i), id:uid(), at:Date.now(), meal:slot, servings:+(i.servings*amount/m.makes).toPrecision(8), batch, from:m.name });
+  m.last = Date.now(); save(); close(); draw();
 }
 function scanSheet() {
+  onEditor = false;
   sheet(`<div class="row"><h2>Scan a barcode</h2><button class="link" data-act="close">Close</button></div><div class="cam"><video id="cam" playsinline muted></video><i></i></div><div class="row"><p id="scan-msg" role="status" class="dim">Opening the camera…</p><button class="link" data-act="torch" id="torch" hidden>Light</button></div>
     <form id="typed" class="find"><input id="code" inputmode="numeric" pattern="[0-9]{8,14}" required aria-label="Barcode number" placeholder="Or type the number"><button class="scan">Look up</button></form><button class="link" data-act="add2" style="margin-top:12px">Search instead</button>`);
   const say = t => { if ($('#scan-msg')) $('#scan-msg').textContent = t; };
@@ -198,17 +239,17 @@ async function findCode(code) {
   } catch { if (msg.isConnected) msg.textContent = `Could not reach the product database for ${code}. Check your connection, then look it up again.`; if ($('#code')) $('#code').value = code; }
 }
 const NUM = (k, label) => `<label>${label}<input id="f-${k}" data-n="${k}" type="number" min="0" step="any" inputmode="decimal"></label>`;
-const createSheet = () => sheet(`<form id="newfood"><div class="row"><h2>New food</h2><button type="button" class="link" data-act="close">Close</button></div>${scanned ? '<p class="note">That product is not listed yet. Copy its label once and the next scan will find it.</p>' : ''}<label>Name<input id="f-name" required maxlength="80" value="${esc(query)}"></label><label>One serving is<input id="f-serving" required maxlength="40" placeholder="1 cup (240 g)"></label>
-  <div class="two">${NUM('kcal','Calories')}${NUM('protein','Protein (g)')}${NUM('carbs','Carbs (g)')}${NUM('fat','Fat (g)')}</div><details><summary>Fibre, vitamins and minerals</summary><p class="dim">Leave a box empty if you don't know it. It counts as "no data", not zero.</p><div class="two">${NUTRIENTS.map(n => NUM(n.key, `${n.name} (${n.unit})`)).join('')}</div></details><button class="go">Save food</button></form>`);
+const createSheet = () => (onEditor = false, sheet(`<form id="newfood"><div class="row"><h2>New food</h2><button type="button" class="link" data-act="close">Close</button></div>${scanned ? '<p class="note">That product is not listed yet. Copy its label once and the next scan will find it.</p>' : ''}<label>Name<input id="f-name" required maxlength="80" value="${esc(query)}"></label><label>One serving is<input id="f-serving" required maxlength="40" placeholder="1 cup (240 g)"></label>
+  <div class="two">${NUM('kcal','Calories')}${NUM('protein','Protein (g)')}${NUM('carbs','Carbs (g)')}${NUM('fat','Fat (g)')}</div><details><summary>Fibre, vitamins and minerals</summary><p class="dim">Leave a box empty if you don't know it. It counts as "no data", not zero.</p><div class="two">${NUTRIENTS.map(n => NUM(n.key, `${n.name} (${n.unit})`)).join('')}</div></details><button class="go">Save food</button></form>`));
 let open = null;                                             // the food on the sheet
 function foodSheet(f, e) {
-  open = f;
+  open = f; onEditor = false;
   const units = unitsOf(f); let pick = e ? units.findIndex(u => u[1] === (e.g ?? null) && (u[1] === 1 || u[0] === (e.unit ?? f.serving))) : 0; if (pick < 0) pick = 0;
   sheet(`<form id="log" data-entry="${e ? e.id : ''}"><div class="row"><h2>${esc(f.name)}</h2><button type="button" class="link" data-act="close" style="flex:none">Close</button></div><div class="row"><span class="dim">${esc(f.src || 'My food')}</span><button type="button" class="link" data-act="star" aria-pressed="${!!f.fav}">${f.fav ? '★ Favourite' : '☆ Add to favourites'}</button></div>
     ${f.src === 'Open Food Facts' ? '<p class="note" style="margin-top:4px">Check these numbers against the label. Volunteers enter them.</p>' : ''}
-    <div class="two"><label>Amount<input id="l-s" type="number" min="0.01" step="any" inputmode="decimal" required value="${e ? e.servings : units[0][1] === 1 ? 100 : 1}"></label><label>Meal<select id="l-m">${MEALS.map(m => `<option ${m === (e ? e.meal : meal) ? 'selected' : ''}>${m}</option>`).join('')}</select></label></div>
+    <div class="two"><label>Amount<input id="l-s" type="number" min="0.01" step="any" inputmode="decimal" required value="${e ? e.servings : units[0][1] === 1 ? 100 : 1}"></label>${building ? '' : `<label>Meal<select id="l-m">${MEALS.map(m => `<option ${m === (e ? e.meal : meal) ? 'selected' : ''}>${m}</option>`).join('')}</select></label>`}</div>
     <label>Measure<select id="l-u">${units.map((u,i) => `<option value="${i}" ${i === pick ? 'selected' : ''}>${esc(u[0])}${u[1] && u[1] !== 1 ? ` (${fmt(u[1])} g)` : ''}</option>`).join('')}</select></label>
-    <button class="go">${e ? 'Save changes' : 'Add to diary'}</button>${e ? '<button type="button" class="danger" data-act="remove" style="width:100%;text-align:center;margin-top:6px">Remove from diary</button>' : ''}<div id="facts"></div></form>`);
+    <button class="go">${e ? 'Save changes' : building ? 'Add to meal' : 'Add to diary'}</button>${e ? `<button type="button" class="danger" data-act="remove" style="width:100%;text-align:center;margin-top:6px">Remove from ${building ? 'meal' : 'diary'}</button>` : ''}<div id="facts"></div></form>`);
   facts();
 }
 const chosen = () => { const [unit, g] = unitsOf(open)[+$('#l-u').value]; return { servings:+$('#l-s').value || 0, unit, g }; };
@@ -221,6 +262,36 @@ function facts() {
 // Keeps a copy of any food you use, so the diary never depends on the database file or a connection.
 const keep = f => { if (!S.foods.includes(f)) S.foods.push(f); return f; };
 
+// ---------- backup ----------
+const dayCount = d => Object.values(d).filter(x => x.length).length;
+const backupDue = () => { const days = Object.keys(S.diary).filter(k => S.diary[k].length).sort(); return days.length > 2 && Date.now() - (S.backedUp || new Date(days[0]).getTime()) > 7*864e5; };
+async function backup() {
+  const say = t => { if ($('#b-msg')) $('#b-msg').textContent = t; };
+  const text = JSON.stringify({ app:'trace', version:1, savedAt:new Date().toISOString(), state:{ ...S, foods:S.foods.map(({w, aw, ...f}) => f) } });
+  const file = new File([text], `trace-backup-${dayKey(new Date())}.json`, { type:'application/json' });
+  try {
+    if (navigator.canShare?.({ files:[file] })) await navigator.share({ files:[file] });
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
+    S.backedUp = Date.now(); save(); draw(); say('Backup made. Keep the file somewhere other than this phone, like iCloud Drive or email.');
+  } catch (e) { say(e.name === 'AbortError' ? 'Backup cancelled.' : 'The backup file could not be saved here.'); }
+}
+// Checks a backup file piece by piece, so a damaged file can't break the app.
+function readBackup(text) {
+  const j = JSON.parse(text), s = j.state; if (j.app !== 'trace' || j.version !== 1 || !s?.profile) throw new Error('not a backup');
+  const id = v => { if (!/^[\w-]{1,40}$/.test(v)) throw new Error('id'); return v; }, num = v => { if (typeof v !== 'number' || !isFinite(v)) throw new Error('number'); return v; };
+  const foods = s.foods.map(f => { id(f.id); String(f.name); Object.values(f.n).forEach(v => v === null || num(v)); (f.m || []).forEach(m => num(m[1])); return index({ ...f, name:String(f.name) }); }), has = new Set(foods.map(f => f.id));
+  const item = e => { if (!has.has(e.food)) throw new Error('food'); num(e.servings); if (e.g != null) num(e.g); return e; };
+  const diary = {}; for (const [k, list] of Object.entries(s.diary)) { if (!/^\d{4}-\d\d-\d\d$/.test(k)) throw new Error('day'); diary[k] = list.map(e => { id(e.id); if (e.batch) id(e.batch); if (!MEALS.includes(e.meal)) throw new Error('meal'); return item(e); }); }
+  const meals = (s.meals || []).map(m => { id(m.id); m.items.forEach(item); if (!(num(m.makes) > 0)) throw new Error('makes'); return { ...m, name:String(m.name) }; });
+  Object.values(s.overrides || {}).forEach(num); ['age','cm','kg','activity'].forEach(k => num(s.profile[k])); if (!['M','F'].includes(s.profile.sex)) throw new Error('sex');
+  return { ...structuredClone(BLANK), ...s, foods, diary, meals, theme:['dark','light','auto'].includes(s.theme) ? s.theme : 'dark' };
+}
+let incoming = null;
+async function pickBackup(file) {
+  try { incoming = readBackup(await file.text()); } catch { incoming = null; return $('#b-msg').textContent = 'That file is not a working Trace backup. Nothing was changed.'; }
+  sheet(`<h2>Restore this backup?</h2><p style="margin-top:12px">It has ${dayCount(incoming.diary)} days of diary, ${incoming.foods.length} foods and ${incoming.meals.length} saved meals.</p><p class="note">It replaces everything in Trace now: ${dayCount(S.diary)} days, ${S.foods.length} foods and ${S.meals.length} saved meals.</p><button class="go" data-act="restore">Replace with backup</button><button class="link" data-act="close" style="width:100%;text-align:center;margin-top:6px">Cancel</button>`);
+}
+
 // ---------- events ----------
 const ACTS = {
   next() { const d = S.draft, bad = stepProblem(d.step); if (bad) return $('#problem').textContent = bad;
@@ -228,9 +299,17 @@ const ACTS = {
   back() { S.draft.step--; save(); draw(); scrollTo(0,0); },
   redo() { S.draft.step = 0; S.profile = null; save(); draw(); scrollTo(0,0); },
   prev() { offset--; draw(); }, nextday() { if (offset < 0) offset++; draw(); },
-  add() { meal = mealNow(); addSheet(); }, add2() { stopCamera(); addSheet(); }, close, create: createSheet, scan: scanSheet, torch: toggleTorch,
+  add() { meal = mealNow(); addSheet(); }, add2() { stopCamera(); addSheet(); },
+  close() { if (building && !onEditor) editor(); else close(); }, create: createSheet, backup,
+  gobackup() { tab = 'more'; draw(); $('#backup').scrollIntoView(); },
+  restore() { S = incoming; incoming = null; offset = 0; tab = 'today'; save(); close(); draw(); },
+  newmeal() { building = { name:'', makes:1, items:[] }; editor(); },
+  editmeal() { const m = S.meals.find(x => x.id === $('#logmeal').dataset.id); building = { ...m, items:m.items.map(plain) }; editor(); },
+  addfood() { keepFields(); itemAt = -1; addSheet(); },
+  dropmeal() { S.meals = S.meals.filter(m => m.id !== building.id); save(); close(); }, scan: scanSheet, torch: toggleTorch,
   star() { keep(open).fav = !open.fav; save(); const b = $('[data-act=star]'); b.textContent = open.fav ? '★ Favourite' : '☆ Add to favourites'; b.setAttribute('aria-pressed', open.fav); },
-  remove() { const id = $('#log').dataset.entry, k = dayKey(viewDate()); S.diary[k] = entries().filter(e => e.id !== id); save(); close(); draw(); }
+  remove() { if (building) { building.items.splice(itemAt, 1); return editor(); }
+    const id = $('#log').dataset.entry, k = dayKey(viewDate()); S.diary[k] = entries().filter(e => e.id !== id); save(); close(); draw(); }
 };
 document.addEventListener('click', ev => {
   const b = ev.target.closest('button'); if (!b) return; const d = b.dataset;
@@ -241,6 +320,13 @@ document.addEventListener('click', ev => {
   else if (d.set) { S.draft[d.set] = d.v; save(); draw(); }
   else if (d.meal) { meal = d.meal; addSheet(); }
   else if (d.edit) { const e = entries().find(x => x.id === d.edit); foodSheet(foodOf(e), e); }
+  else if (d.open) mealSheet(S.meals.find(m => m.id === d.open));
+  else if (d.quick) logMeal(S.meals.find(m => m.id === d.quick), 1, meal);
+  else if (d.amount) $('#g-n').value = d.amount;
+  else if (d.item) { keepFields(); itemAt = +d.item; const i = building.items[itemAt]; foodSheet(foodOf(i), i); }
+  else if (d.save) { building = { name:'', makes:1, items:entries().filter(e => e.meal === d.save).map(plain) }; editor(); }
+  else if (d.copy) { const list = yesterdays(d.copy), ids = {}; (S.diary[dayKey(viewDate())] ||= []).push(...list.map(e => ({ ...e, id:uid(), at:Date.now(), ...(e.batch ? { batch:ids[e.batch] ||= uid() } : {}) }))); save(); draw(); }
+  else if (d.unlog) { S.diary[dayKey(viewDate())] = entries().filter(e => e.batch !== d.unlog); save(); draw(); }
   else if (d.filter) { filter = d.filter; document.querySelectorAll('[data-filter]').forEach(x => x.setAttribute('aria-pressed', x === b)); $('#hits').innerHTML = results(); }
   else if (d.food) foodSheet(anyFood(d.food));
 });
@@ -252,6 +338,7 @@ document.addEventListener('input', ev => {
   if (t.id === 'l-u') { const grams = chosen().g === 1; if (grams !== (+$('#l-s').value > 20)) $('#l-s').value = grams ? 100 : 1; facts(); }
 });
 document.addEventListener('change', ev => {
+  if (ev.target.id === 'b-file') { const f = ev.target.files[0]; ev.target.value = ''; if (f) pickBackup(f); return; }
   const k = ev.target.dataset.target; if (!k) return; const v = parseFloat(ev.target.value);
   if (v > 0) S.overrides[k] = v; else delete S.overrides[k]; save(); draw();
 });
@@ -262,6 +349,17 @@ document.addEventListener('submit', ev => {
     const f = { id:uid(), name:$('#f-name').value.trim(), serving:$('#f-serving').value.trim(), n, used:0, last:Date.now() };
     if (scanned) f.code = scanned;
     S.foods.push(index(f)); scanned = ''; save(); foodSheet(f);
+  } else if (ev.target.id === 'mealform') {
+    keepFields(); const b = building; b.name = b.name.trim();
+    if (!b.name || !b.items.length) return $('#m-bad').textContent = b.name ? 'Add at least one food.' : 'Give the meal a name.';
+    const old = S.meals.find(m => m.id === b.id); if (old) Object.assign(old, b); else S.meals.push({ ...b, id:uid(), last:Date.now() });
+    save(); close(); draw();
+  } else if (ev.target.id === 'logmeal') {
+    logMeal(S.meals.find(m => m.id === ev.target.dataset.id), +$('#g-n').value, $('#g-m').value);
+  } else if (ev.target.id === 'log' && building) {
+    const f = keep(open), i = { food:f.id, ...chosen() }; f.last = Date.now();
+    if (itemAt >= 0) building.items[itemAt] = i; else building.items.push(i);
+    save(); editor();
   } else if (ev.target.id === 'typed') {
     stopCamera(); findCode($('#code').value.trim());
   } else {
@@ -271,6 +369,6 @@ document.addEventListener('submit', ev => {
     save(); close(); draw();
   }
 });
-$('#sheet').addEventListener('close', stopCamera);
+$('#sheet').addEventListener('close', () => { stopCamera(); building = null; onEditor = false; });
 load().then(draw).then(loadFoods);
 if ('serviceWorker' in navigator && location.protocol === 'https:' || location.hostname === 'localhost') navigator.serviceWorker?.register('sw.js').catch(() => {});

@@ -10,7 +10,8 @@ function oneOff(a, b) {
   if (a[i] === b[i+1] && a[i+1] === b[i] && a.slice(i+2) === b.slice(i+2)) return true;
   return a.slice(i+1) === b.slice(i+1) || a.slice(i) === b.slice(i+1) || a.slice(i+1) === b.slice(i);
 }
-const index = f => { f.w = wordsOf(f.name); f.alt = wordsOf(f.alt || ''); return f; };
+// Search words go in w and aw. Early versions saved alt as a list of words, so accept that too.
+const index = f => { f.alt = [].concat(f.alt || '').join(' '); f.w = wordsOf(f.name); f.aw = wordsOf(f.alt); return f; };
 
 function wordScore(q, f, typo, last) {
   let best = 0;
@@ -18,7 +19,7 @@ function wordScore(q, f, typo, last) {
     let s = w === q ? 10 : last && w.startsWith(q) ? 6 : typo && q.length > 3 && w[0] === q[0] && oneOff(q, w) ? 4 : 0;
     if (s) best = Math.max(best, s + (i === 0 ? 7 : i === 1 ? 3 : 0));
   });
-  if (!best && f.alt.some(w => w === q || last && w.startsWith(q))) best = 7;
+  if (!best && f.aw.some(w => w === q || last && w.startsWith(q))) best = 7;
   return best;
 }
 const RARE = /baby|infant|babyfood|toddler|native|industrial|fast food|restaurant/i;
