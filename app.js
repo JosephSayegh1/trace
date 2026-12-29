@@ -135,6 +135,7 @@ function today() {
     <p class="dim">${fmt(eaten)} eaten of ${fmt(g.kcal)}</p>
     <div class="macros">${[['Protein','protein'],['Carbs','carbs'],['Fat','fat']].map(([n,k]) => { const v = total(k).sum; return `<div><div class="num">${fmt(v)} g</div><span class="dim">${n}, of ${fmt(g[k])}</span>${bar(v,g[k])}</div>`; }).join('')}</div></section>
     <section class="pad">${backupDue() ? '<div class="note row" style="margin:0 0 16px"><span>It has been over a week since your last backup.</span><button class="link" data-act="gobackup" style="flex:none">Back up</button></div>' : ''}${mealTiles()}
+    <button class="pick" data-act="chat" style="margin-top:12px"><b>Ask Gemini</b><span class="dim">What am I low on? What should I eat for dinner?</span></button>
     <h2 style="margin-top:30px">Vitamins and minerals</h2>${stems(g)}<p class="dim" style="margin-top:8px">One column each, fibre first. Full means target reached. Tap for details.</p>
     <h2 style="margin-top:30px">Furthest from target</h2>${gaps.length ? `<div class="list">${gaps.map(x => `<div><div class="row"><span>${x.n.name}</span><b>${pct(x.sum,x.t)}%</b></div>${bar(x.sum,x.t)}</div>`).join('')}</div>` : '<p class="dim" style="margin-top:8px">Log a food and your biggest gaps show here.</p>'}</section>`;
 }
@@ -166,6 +167,7 @@ function more() {
   return `<section class="field"><h1>More</h1></section><section class="pad"><h2>Your details</h2><p class="dim" style="margin:6px 0">Update your age, weight, activity or goal and the targets recalculate.</p><button class="link" data-act="redo">Edit details</button>
     <h2 style="margin-top:26px">Appearance</h2><div class="seg" style="margin-top:10px">${[['dark','Dark'],['light','Light'],['auto','Match phone']].map(([v,t]) => `<button data-look="${v}" aria-pressed="${S.theme === v}">${t}</button>`).join('')}</div>
     <h2 style="margin-top:26px">Targets</h2><p class="dim" style="margin:6px 0">Calculated from Health Canada's reference intakes. Clear a box to go back to the calculated number.</p><div class="list">${row('kcal','Calories',g.kcal,'kcal')}${row('protein','Protein',g.protein,'g')}${row('carbs','Carbs',g.carbs,'g')}${row('fat','Fat',g.fat,'g')}${NUTRIENTS.map(n => row(n.key,n.name,g.micro[n.key].target,n.unit)).join('')}</div>
+    ${geminiSettings()}
     <h2 id="backup" style="margin-top:28px">Backup</h2><p class="dim" style="margin-top:6px">${S.backedUp ? `Last backup: ${new Date(S.backedUp).toLocaleDateString('en-CA', {month:'long', day:'numeric', year:'numeric'})}.` : 'No backup yet.'} The file holds your diary, foods, meals, details and targets.</p><button class="go" data-act="backup" style="margin-top:14px">Back up now</button><label class="link filepick">Restore from a backup<input id="b-file" type="file" accept=".json,application/json"></label><p class="dim" id="b-msg" role="status"></p>
     <h2 style="margin-top:28px">Food data</h2><p class="dim" style="margin-top:6px">Canadian Nutrient File, Health Canada, 2026. USDA FoodData Central, SR Legacy. Barcodes: <a class="link" href="https://world.openfoodfacts.org">Open Food Facts</a> contributors, under the Open Database License. Scanned values are entered by volunteers, so check them against the label.</p>
     <p class="note">${db ? 'Your diary is saved on this device only. Removing the app erases it, so keep a recent backup.' : 'This browser is not letting the app save, so entries disappear when it closes.'}</p></section>`;
@@ -196,7 +198,7 @@ function results() {
 function addSheet() {
   query = ''; filter = 'all'; scanned = ''; onEditor = false; open = null;
   sheet(`<div class="row"><h2>Add to ${building ? esc(building.name || 'your meal') : meal}</h2><button class="link" data-act="close">Close</button></div><div class="find"><input id="q" type="search" autocomplete="off" autocorrect="off" aria-label="Search foods" placeholder="Search foods"><button class="scan" data-act="scan" aria-label="Scan a barcode"><svg viewBox="0 0 24 24"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M13.5 9v6M16 9v6"/></svg>Scan</button></div>
-    <div class="seg" style="margin-top:12px">${[['all','All'],['fav','Favourites'],['mine','My foods'], ...(building ? [] : [['meals','Meals']])].map(([v,t]) => `<button data-filter="${v}" aria-pressed="${filter === v}">${t}</button>`).join('')}</div><div class="list" id="hits">${results()}</div><button class="go" data-act="create">Create a food</button>`);
+    <div class="seg" style="margin-top:12px">${[['all','All'],['fav','Favourites'],['mine','My foods'], ...(building ? [] : [['meals','Meals']])].map(([v,t]) => `<button data-filter="${v}" aria-pressed="${filter === v}">${t}</button>`).join('')}</div><div class="list" id="hits">${results()}</div>${building ? '' : '<button class="pick" data-act="describe"><b>Describe or photograph it</b><span class="dim">Gemini finds the foods, you check them</span></button>'}<button class="go" data-act="create">Create a food</button>`);
 }
 // Make or edit a saved meal. "Makes" turns it into a recipe: log one serving of the whole pot.
 function editor() {
@@ -307,6 +309,9 @@ const ACTS = {
   editmeal() { const m = S.meals.find(x => x.id === $('#logmeal').dataset.id); building = { ...m, items:m.items.map(plain) }; editor(); },
   addfood() { keepFields(); itemAt = -1; addSheet(); },
   dropmeal() { S.meals = S.meals.filter(m => m.id !== building.id); save(); close(); }, scan: scanSheet, torch: toggleTorch,
+  chat: chatSheet, describe: describeSheet, connect() { keySheet(); }, newchat() { chat = []; chatSheet(); },
+  dropkey() { G = { ...G, key:'', models:[] }; chat = []; saveKey(); draw(); },
+  keepfound() { building = { name:found.name, makes:found.makes, items:foundItems() }; editor(); },
   star() { keep(open).fav = !open.fav; save(); const b = $('[data-act=star]'); b.textContent = open.fav ? '★ Favourite' : '☆ Add to favourites'; b.setAttribute('aria-pressed', open.fav); },
   remove() { if (building) { building.items.splice(itemAt, 1); return editor(); }
     const id = $('#log').dataset.entry, k = dayKey(viewDate()); S.diary[k] = entries().filter(e => e.id !== id); save(); close(); draw(); }
@@ -328,17 +333,24 @@ document.addEventListener('click', ev => {
   else if (d.copy) { const list = yesterdays(d.copy), ids = {}; (S.diary[dayKey(viewDate())] ||= []).push(...list.map(e => ({ ...e, id:uid(), at:Date.now(), ...(e.batch ? { batch:ids[e.batch] ||= uid() } : {}) }))); save(); draw(); }
   else if (d.unlog) { S.diary[dayKey(viewDate())] = entries().filter(e => e.batch !== d.unlog); save(); draw(); }
   else if (d.filter) { filter = d.filter; document.querySelectorAll('[data-filter]').forEach(x => x.setAttribute('aria-pressed', x === b)); $('#hits').innerHTML = results(); }
+  else if (d.span) { span = d.span; chatSheet(); }
+  else if (d.ask) ask(d.ask);
+  else if (d.cut) { found.items.splice(+d.cut, 1); found.items.length ? reviewSheet() : describeSheet(); }
   else if (d.food) foodSheet(anyFood(d.food));
 });
 document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.dataset.draft) { S.draft[t.dataset.draft] = t.value; save(); if (t.tagName === 'SELECT') draw(); }
   if (t.id === 'q') { query = t.value; $('#hits').innerHTML = results(); }
+  if (t.dataset.grams) { found.items[+t.dataset.grams].grams = +t.value || 0; sumFound(); }
   if (t.id === 'l-s') facts();
   if (t.id === 'l-u') { const grams = chosen().g === 1; if (grams !== (+$('#l-s').value > 20)) $('#l-s').value = grams ? 100 : 1; facts(); }
 });
 document.addEventListener('change', ev => {
   if (ev.target.id === 'b-file') { const f = ev.target.files[0]; ev.target.value = ''; if (f) pickBackup(f); return; }
+  if (ev.target.id === 'w-photo') { const f = ev.target.files[0]; ev.target.value = ''; if (f) setPhoto(f); return; }
+  if (ev.target.id === 'g-model') { G.model = ev.target.value; return saveKey(); }
+  if (ev.target.dataset.pick) { found.items[+ev.target.dataset.pick].pick = +ev.target.value; return sumFound(); }
   const k = ev.target.dataset.target; if (!k) return; const v = parseFloat(ev.target.value);
   if (v > 0) S.overrides[k] = v; else delete S.overrides[k]; save(); draw();
 });
@@ -360,7 +372,11 @@ document.addEventListener('submit', ev => {
     const f = keep(open), i = { food:f.id, ...chosen() }; f.last = Date.now();
     if (itemAt >= 0) building.items[itemAt] = i; else building.items.push(i);
     save(); editor();
-  } else if (ev.target.id === 'typed') {
+  } else if (ev.target.id === 'keyform') connect();
+  else if (ev.target.id === 'ask') ask($('#c-q').value);
+  else if (ev.target.id === 'describe') describe();
+  else if (ev.target.id === 'review') logFound();
+  else if (ev.target.id === 'typed') {
     stopCamera(); findCode($('#code').value.trim());
   } else {
     const f = keep(open), k = dayKey(viewDate()), id = ev.target.dataset.entry, vals = { ...chosen(), meal:$('#l-m').value };
@@ -369,6 +385,6 @@ document.addEventListener('submit', ev => {
     save(); close(); draw();
   }
 });
-$('#sheet').addEventListener('close', () => { stopCamera(); building = null; onEditor = false; });
-load().then(draw).then(loadFoods);
+$('#sheet').addEventListener('close', () => { stopCamera(); building = null; onEditor = false; run++; });
+load().then(loadKey).then(draw).then(loadFoods);
 if ('serviceWorker' in navigator && location.protocol === 'https:' || location.hostname === 'localhost') navigator.serviceWorker?.register('sw.js').catch(() => {});
